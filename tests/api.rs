@@ -4,8 +4,8 @@ use std::{
 };
 
 use backup_client::{
-    prepare_delete_backup, prepare_get_backup, prepare_post_backup, BackupResponse, CryptoProvider,
-    Error, KeyPair, LibcruxProvider,
+    post_message, prepare_delete_backup, prepare_get_backup, prepare_post_backup, BackupResponse,
+    CryptoProvider, Error, KeyPair, LibcruxProvider,
 };
 use libcrux_ml_dsa::ml_dsa_44;
 use serde_json::json;
@@ -106,13 +106,13 @@ fn prepares_post_backup_request_and_signs_the_protocol_message() {
     let hash = "a".repeat(64);
     let before = unix_time();
 
-    let request = prepare_post_backup(&crypto, &keys, &hash, "encrypted-backup").unwrap();
+    let request = prepare_post_backup(&crypto, &keys, &hash, b"encrypted-backup").unwrap();
 
     let after = unix_time();
     assert_current_timestamp(request.timestamp, before, after);
     assert_eq!(
         crypto.only_signed_message(),
-        format!("post:{hash}:{}", request.timestamp)
+        post_message(&hash, request.timestamp, b"encrypted-backup")
     );
     assert_eq!(
         serde_json::to_value(&request).unwrap(),
@@ -120,9 +120,32 @@ fn prepares_post_backup_request_and_signs_the_protocol_message() {
             "timestamp": request.timestamp,
             "hash": hash,
             "pubkey": "cafe01",
-            "backup": "encrypted-backup",
-            "client_signature": "deadbe",
+            "backup": hex::encode(b"encrypted-backup"),
+            "client_signature_v2": "deadbe",
         })
+    );
+}
+
+/// `backup-server` builds the same string. Drift between the two rejects every
+/// upload, so both sides pin it.
+#[test]
+fn post_message_is_stable() {
+    let message = post_message(&"ab".repeat(32), 1_700_000_000, b"payload");
+
+    assert_eq!(
+        message,
+        "post2:abababababababababababababababababababababababababababababababab:1700000000:\
+         239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5:7"
+    );
+}
+
+#[test]
+fn post_message_changes_with_the_payload() {
+    let hash = "a".repeat(64);
+
+    assert_ne!(
+        post_message(&hash, 1, b"encrypted"),
+        post_message(&hash, 1, b"3ncrypt3d")
     );
 }
 
@@ -180,7 +203,7 @@ fn request_preparation_propagates_signing_errors() {
     let keys = crypto.generate_keypair().unwrap();
 
     assert!(matches!(
-        prepare_post_backup(&crypto, &keys, "hash", "backup"),
+        prepare_post_backup(&crypto, &keys, "hash", b"backup"),
         Err(Error::Signing)
     ));
     assert!(matches!(
